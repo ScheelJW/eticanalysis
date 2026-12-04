@@ -1547,6 +1547,9 @@ async function handleRelabelSnapshot(env: Env, fromKey: string, toKey: string): 
  * watch tables from the remaining workbooks (same as a full replay).
  * Body: { dateKey, confirmDateKey } — both must match (double-confirm in UI).
  */
+/** Re-import a workbook when a read finds an empty day. Off: see note at the call site. */
+const SELF_HEAL_REPLAY_ON_READ = false;
+
 async function handleDeleteSnapshotApi(env: Env, request: Request, ctx: ExecutionContext): Promise<Response> {
   if (request.method !== "POST") {
     return new Response("Method Not Allowed", { status: 405, headers: cacheHeaders() });
@@ -1627,7 +1630,9 @@ async function handleDeleteSnapshotApi(env: Env, request: Request, ctx: Executio
     .bind(dateKey)
     .run();
 
-  ctx.waitUntil(rebuildWorkOrderWatchFromHistory(env));
+  // No automatic full rebuild here (2026-12-04): it wiped and re-imported every past workbook
+  // (millions of D1 row writes) on each delete. POST /api/watch?rebuild=1 still rebuilds by hand.
+  void ctx;
 
   return Response.json(
     { ok: true, deletedDateKey: dateKey, newLatestDateKey: newestRemaining },
@@ -5236,7 +5241,10 @@ async function handleWatchApi(env: Env, request: Request, ctx: ExecutionContext)
   // workbook in R2 (e.g. ingest never wrote per-row history for that date),
   // replay it on the fly and re-query. Cheap one-shot, idempotent.
   let healed = false;
-  if (!priorReceivedAt && scope !== "all" && rows.length === 0) {
+  // Self-heal replay is off (2026-12-04): it re-imported a whole workbook on every read of an
+  // empty day, and open dashboards/TVs repeated that all day (D1 write bill). Use POST
+  // /api/watch?replay=YYYY-MM-DD to replay a day by hand.
+  if (SELF_HEAL_REPLAY_ON_READ && !priorReceivedAt && scope !== "all" && rows.length === 0) {
     const history = await mergeHistoryWithActiveSnapshots(env, await loadHistory(env));
     const entry = history.entries.find((e) => e.dateKey === asOf);
     if (entry) {
